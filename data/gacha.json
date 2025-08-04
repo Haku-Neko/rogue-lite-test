@@ -1,0 +1,26 @@
+{
+  "skin": {
+    "standard": [
+      {"name": "skin_shadow", "rarity": "rare"},
+      {"name": "skin_emerald", "rarity": "epic"},
+      {"name": "skin_special", "rarity": "s_legendary"},
+      {"name": "skin_royal", "rarity": "c_legendary"}
+    ]
+  },
+  "weapon": {
+    "standard": [
+      {"name": "sword1", "rarity": "rare"},
+      {"name": "claymore1", "rarity": "epic"},
+      {"name": "bow1", "rarity": "c_legendary"},
+      {"name": "polearm1", "rarity": "s_legendary"}
+    ]
+  },
+  "perk": {
+    "standard": [
+      {"name": "perk_atk", "rarity": "rare"},
+      {"name": "perk_cr", "rarity": "epic"},
+      {"name": "perk_lifesteal", "rarity": "c_legendary"},
+      {"name": "perk_cd", "rarity": "s_legendary"}
+    ]
+  }
+}

@@ -1,0 +1,131 @@
+{
+  "dungeons": [
+    {
+      "name": "Windy Ruins",
+      "level_req": 1,
+      "background": "bg_windy.png",
+      "bosses": ["boss1.png", "boss2.png", "boss3.png", "boss4.png", "boss5.png"],
+      "elites": ["elite1.png", "elite2.png", "elite3.png", "elite4.png", "elite5.png"],
+      "enemies": ["enemy1.png", "enemy2.png", "enemy3.png", "enemy4.png", "enemy5.png"],
+      "exp_multiplier": 1.0,
+      "difficulty": 1
+    }
+    ,
+    {
+      "name": "Fiery Depths",
+      "level_req": 5,
+      "background": "bg_fiery.png",
+      "bosses": ["boss6.png", "boss7.png", "boss8.png", "boss9.png", "boss10.png"],
+      "elites": ["elite6.png", "elite7.png", "elite8.png", "elite9.png", "elite10.png"],
+      "enemies": ["enemy6.png", "enemy7.png", "enemy8.png", "enemy9.png", "enemy10.png"],
+      "exp_multiplier": 1.2,
+      "difficulty": 2
+    }
+
+    ,
+    {
+      "name": "Frozen Caverns",
+      "level_req": 10,
+      "background": "bg_frozen.png",
+      "bosses": ["boss11.png", "boss12.png", "boss13.png", "boss14.png", "boss15.png"],
+      "elites": ["elite11.png", "elite12.png", "elite13.png", "elite14.png", "elite15.png"],
+      "enemies": ["enemy11.png", "enemy12.png", "enemy13.png", "enemy14.png", "enemy15.png"],
+      "exp_multiplier": 1.5,
+      "difficulty": 3
+    }
+
+    ,
+    {
+      "name": "Mystic Forest",
+      "level_req": 15,
+      "background": "bg_mystic.png",
+      "bosses": ["boss16.png", "boss17.png", "boss18.png", "boss19.png", "boss20.png"],
+      "elites": ["elite16.png", "elite17.png", "elite18.png", "elite19.png", "elite20.png"],
+      "enemies": ["enemy16.png", "enemy17.png", "enemy18.png", "enemy19.png", "enemy20.png"],
+      "exp_multiplier": 1.8,
+      "difficulty": 4
+    }
+
+    ,
+    {
+      "name": "Shadow Realm",
+      "level_req": 20,
+      "background": "bg_shadow.png",
+      "bosses": ["boss21.png", "boss22.png", "boss23.png", "boss24.png", "boss25.png"],
+      "elites": ["elite21.png", "elite22.png", "elite23.png", "elite24.png", "elite25.png"],
+      "enemies": ["enemy21.png", "enemy22.png", "enemy23.png", "enemy24.png", "enemy25.png"],
+      "exp_multiplier": 2.0,
+      "difficulty": 5
+    }
+    ,
+    {
+      "name": "Celestial Peaks",
+      "level_req": 25,
+      "background": "bg_celestial.png",
+      "bosses": ["boss26.png", "boss27.png", "boss28.png", "boss29.png", "boss30.png"],
+      "elites": ["elite26.png", "elite27.png", "elite28.png", "elite29.png", "elite30.png"],
+      "enemies": ["enemy26.png", "enemy27.png", "enemy28.png", "enemy29.png", "enemy30.png"],
+      "exp_multiplier": 2.5,
+      "difficulty": 6
+    }
+
+    ,
+    {
+      "name": "Ancient Tombs",
+      "level_req": 30,
+      "background": "bg_ancient.png",
+      "bosses": ["boss31.png", "boss32.png", "boss33.png", "boss34.png", "boss35.png"],
+      "elites": ["elite31.png", "elite32.png", "elite33.png", "elite34.png", "elite35.png"],
+      "enemies": ["enemy31.png", "enemy32.png", "enemy33.png", "enemy34.png", "enemy35.png"],
+      "exp_multiplier": 3.0,
+      "difficulty": 7
+    }
+
+    ,
+    {
+      "name": "Dragon's Lair",
+      "level_req": 35,
+      "background": "bg_dragon.png",
+      "bosses": ["boss36.png", "boss37.png", "boss38.png", "boss39.png", "boss40.png"],
+      "elites": ["elite36.png", "elite37.png", "elite38.png", "elite39.png", "elite40.png"],
+      "enemies": ["enemy36.png", "enemy37.png", "enemy38.png", "enemy39.png", "enemy40.png"],
+      "exp_multiplier": 3.5,
+      "difficulty": 8
+    }
+
+    ,
+    {
+      "name": "Void Dimension",
+      "level_req": 40,
+      "background": "bg_void.png",
+      "bosses": ["boss41.png", "boss42.png", "boss43.png", "boss44.png", "boss45.png"],
+      "elites": ["elite41.png", "elite42.png", "elite43.png", "elite44.png", "elite45.png"],
+      "enemies": ["enemy41.png", "enemy42.png", "enemy43.png", "enemy44.png", "enemy45.png"],
+      "exp_multiplier": 4.0,
+      "difficulty": 9
+    }
+    ,
+    {
+      "name": "Eternal Abyss",
+      "level_req": 45,
+      "background": "bg_eternal.png",
+      "bosses": ["boss46.png", "boss47.png", "boss48.png", "boss49.png", "boss50.png"],
+      "elites": ["elite46.png", "elite47.png", "elite48.png", "elite49.png", "elite50.png"],
+      "enemies": ["enemy46.png", "enemy47.png", "enemy48.png", "enemy49.png", "enemy50.png"],
+      "exp_multiplier": 5.0,
+      "difficulty": 10
+    }
+
+    ,
+    {
+      "name": "Cosmic Citadel",
+      "level_req": 50,
+      "background": "bg_cosmic.png",
+      "bosses": ["boss51.png", "boss52.png", "boss53.png", "boss54.png", "boss55.png"],
+      "elites": ["elite51.png", "elite52.png", "elite53.png", "elite54.png", "elite55.png"],
+      "enemies": ["enemy51.png", "enemy52.png", "enemy53.png", "enemy54.png", "enemy55.png"],
+      "exp_multiplier": 6.0,
+      "difficulty": 11
+    }
+  ]
+}

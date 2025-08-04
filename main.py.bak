@@ -1,0 +1,783 @@
+Old main.py (before splitting):
+
+######################################
+#This is the start of the old main.py#
+######################################
+
+import os
+import sys
+import pygame
+from pymongo import MongoClient
+import random
+import json
+
+client = MongoClient("mongodb://localhost:27017/")
+db = client["RLT-V1"]
+users = db["users"]
+
+def get_or_create_user(username):
+    user = users.find_one({"username": username})
+    if not user:
+        user = {
+            "username": username,
+            "primogems": 160000,
+            "skins": ["default"],
+            "weapons": ["sword"],
+            "perks": [],
+        }
+        users.insert_one(user)
+    return user
+
+def update_user_primogems(username, amount):
+    users.update_one({"username": username}, {"$inc": {"primogems": amount}})
+
+def save_user_unlock(username, field, value):
+    users.update_one({"username": username}, {"$addToSet": {field: value}})
+
+def get_user(username):
+    return users.find_one({"username": username})
+
+pygame.init()
+pygame.font.init()
+
+from settings import WIDTH, HEIGHT, FPS, BG_COLOR, STARTING_PERKS, STARTING_SKINS
+from core.assets import get_images
+from core.ui import UI
+from core.fx import CameraShake, FloatingText
+from entities.player import Player
+from entities.weapon import Weapon
+from entities.projectiles import Projectile
+from entities.enemy import Enemy
+from entities.boss import Boss
+from systems.spawner import Spawner
+from systems.combat import do_enemy_collisions
+from systems.level import xp_needed_for, roll_buffs
+from systems.effects import Explosion
+from systems.gacha import gacha_pull
+from entities.exp import ExpOrb
+
+def draw_parallax_bg(screen, images, shake_offset):
+    # Simple two-layer parallax background with slight motion
+    w, h = screen.get_size()
+    bg1 = images["bg1"]
+    bg2 = images["bg2"]
+    # Tile or center backgrounds
+    offx, offy = shake_offset
+    screen.blit(bg2, (-40 + offx // 2, -40 + offy // 2))
+    screen.blit(bg1, (0 + offx, 0 + offy))
+
+def nearest_target(player_pos, enemies, bosses):
+    nearest = None
+    best_d2 = 1e12
+    def consider(pos):
+        nonlocal nearest, best_d2
+        d2 = (pos.x - player_pos.x) ** 2 + (pos.y - player_pos.y) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            nearest = pygame.Vector2(pos)
+    for e in enemies:
+        consider(e.pos)
+    for b in bosses:
+        consider(b.pos)
+    return nearest
+
+def poll_level_choice(keys):
+    if keys[pygame.K_1]:
+        return 0
+    if keys[pygame.K_2]:
+        return 1
+    if keys[pygame.K_3]:
+        return 2
+    return None
+
+def get_camera_offset(player, width, height):
+    return pygame.Vector2(player.pos.x - width // 2, player.pos.y - height // 2)
+
+# Define UI rectangles for selection (place at top of main())
+weapon_rects = []
+skin_rects = []
+perk_rects = []
+
+def draw_home_ui(screen, font, weapon_names, selected_weapon, skin_names, selected_skin, perk_names, perk_index):
+    screen.fill(BG_COLOR)
+    y = 80
+    # Weapons
+    txt = font.render(T("select_weapon"), True, (255,255,255))
+    screen.blit(txt, (60, y))
+    weapon_rects.clear()
+    for i, w in enumerate(weapon_names):
+        rect = pygame.Rect(60 + i*120, y+30, 100, 40)
+        color = (180,220,255) if w == selected_weapon else (80,80,80)
+        pygame.draw.rect(screen, color, rect)
+        txt = font.render(w, True, (0,0,0))
+        screen.blit(txt, rect.topleft)
+        weapon_rects.append(rect)
+    y += 90
+    # Skins
+    txt = font.render("Select Skin:", True, (255,255,255))
+    screen.blit(txt, (60, y))
+    skin_rects.clear()
+    for i, s in enumerate(skin_names):
+        rect = pygame.Rect(60 + i*120, y+30, 100, 40)
+        color = (180,255,180) if s == selected_skin else (80,80,80)
+        pygame.draw.rect(screen, color, rect)
+        txt = font.render(s, True, (0,0,0))
+        screen.blit(txt, rect.topleft)
+        skin_rects.append(rect)
+    y += 90
+    # Perks
+    txt = font.render("Select Perk:", True, (255,255,255))
+    screen.blit(txt, (60, y))
+    perk_rects.clear()
+    for i, p in enumerate(perk_names):
+        rect = pygame.Rect(60 + i*120, y+30, 100, 40)
+        color = (255,220,180) if i == perk_index else (80,80,80)
+        pygame.draw.rect(screen, color, rect)
+        txt = font.render(p, True, (0,0,0))
+        screen.blit(txt, rect.topleft)
+        perk_rects.append(rect)
+
+def draw_grid_bg(screen, grid_size=40, color=(60, 60, 80)):
+    w, h = screen.get_size()
+    for x in range(0, w, grid_size):
+        pygame.draw.line(screen, color, (x, 0), (x, h))
+    for y in range(0, h, grid_size):
+        pygame.draw.line(screen, color, (0, y), (w, y))
+
+def load_textmap(path):
+    textmap = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if "=" in line:
+                k, v = line.strip().split("=", 1)
+                textmap[k.strip()] = v.strip()
+    return textmap
+
+TEXTMAP = load_textmap("data/textmap.txt")
+def T(key): return TEXTMAP.get(key, key)
+
+def draw_gacha_ui(screen, font, user, banner_selected, banners, primogems, result=None):
+    screen.fill(BG_COLOR)
+    txt = font.render(T("gacha_title"), True, (255,255,255))
+    screen.blit(txt, (WIDTH//2-80, 30))
+
+    # Draw rounded rectangle banners with images, centered at top
+    cx = WIDTH // 2
+    cy = 100
+    banner_w, banner_h = 140, 80
+    spacing = 180
+    banner_rects = []
+    for i, banner in enumerate(banners):
+        bx = cx + (i-1)*spacing
+        by = cy
+        color = (200,200,255) if i == banner_selected else (100,100,120)
+        rect = pygame.Rect(bx-banner_w//2, by-banner_h//2, banner_w, banner_h)
+        pygame.draw.rect(screen, color, rect, border_radius=32)
+        # Banner image
+        img_path = os.path.join("data", "images", f"gacha_{banner}.png")
+        if os.path.exists(img_path):
+            img = pygame.image.load(img_path).convert_alpha()
+            img = pygame.transform.smoothscale(img, (banner_w-16, banner_h-16))
+            screen.blit(img, (rect.x+8, rect.y+8))
+        txt = font.render(T(f"banner_{banner}"), True, (0,0,0))
+        tw, th = txt.get_size()
+        screen.blit(txt, (rect.centerx-tw//2, rect.bottom-24))
+        banner_rects.append(rect)
+
+    # Primogem display
+    txt = font.render(f"{T('primogems')}: {primogems}", True, (255,255,0))
+    screen.blit(txt, (WIDTH//2-60, cy+banner_h+20))
+
+    # Pull buttons (rounded rectangles, bottom right)
+    single_rect = pygame.Rect(WIDTH-260, HEIGHT-120, 100, 50)
+    ten_rect = pygame.Rect(WIDTH-140, HEIGHT-120, 100, 50)
+    pygame.draw.rect(screen, (180,220,255), single_rect, border_radius=24)
+    pygame.draw.rect(screen, (180,220,255), ten_rect, border_radius=24)
+    txt = font.render(T("single_pull"), True, (0,0,0))
+    screen.blit(txt, (single_rect.x+10, single_rect.y+15))
+    txt = font.render(T("ten_pull"), True, (0,0,0))
+    screen.blit(txt, (ten_rect.x+10, ten_rect.y+15))
+
+    # Show result if any (optional, for history)
+    if result:
+        y = cy+banner_h+60
+        txt = font.render(T("gacha_result"), True, (255,255,255))
+        screen.blit(txt, (WIDTH//2-60, y))
+        for i, item in enumerate(result):
+            txt = font.render(T(item), True, (255,255,180))
+            screen.blit(txt, (WIDTH//2-60, y+30+i*25))
+
+    # History button
+    history_rect = pygame.Rect(WIDTH-120, 20, 100, 40)
+    pygame.draw.rect(screen, (220,180,255), history_rect, border_radius=16)
+    txt = font.render("History", True, (0,0,0))
+    screen.blit(txt, (history_rect.x+10, history_rect.y+10))
+
+    return banner_rects, single_rect, ten_rect, history_rect
+
+def draw_character_ui(screen, font, user, selected_weapon, selected_skin, selected_perk, weapon_names, skin_names, perk_names, dropdown_open):
+    screen.fill(BG_COLOR)
+    txt = font.render("Character Settings", True, (255,255,255))
+    screen.blit(txt, (WIDTH//2-100, 40))
+
+    # Weapons dropdown
+    y = 120
+    txt = font.render("Weapon:", True, (255,255,255))
+    screen.blit(txt, (100, y))
+    weapon_rect = pygame.Rect(220, y, 200, 40)
+    pygame.draw.rect(screen, (180,220,255), weapon_rect, border_radius=12)
+    txt = font.render(selected_weapon, True, (0,0,0))
+    screen.blit(txt, (weapon_rect.x+10, weapon_rect.y+10))
+    # Dropdown
+    if dropdown_open == "weapon":
+        for i, w in enumerate(weapon_names):
+            option_rect = pygame.Rect(220, y+40+i*40, 200, 40)
+            owned = w in user.get("weapons", [])
+            color = (200,255,200) if owned else (120,120,120)
+            pygame.draw.rect(screen, color, option_rect, border_radius=12)
+            txt = font.render(w, True, (0,0,0) if owned else (80,80,80))
+            screen.blit(txt, (option_rect.x+10, option_rect.y+10))
+
+    # Skins dropdown
+    y += 80
+    txt = font.render("Skin:", True, (255,255,255))
+    screen.blit(txt, (100, y))
+    skin_rect = pygame.Rect(220, y, 200, 40)
+    pygame.draw.rect(screen, (180,255,180), skin_rect, border_radius=12)
+    txt = font.render(selected_skin, True, (0,0,0))
+    screen.blit(txt, (skin_rect.x+10, skin_rect.y+10))
+    if dropdown_open == "skin":
+        for i, s in enumerate(skin_names):
+            option_rect = pygame.Rect(220, y+40+i*40, 200, 40)
+            owned = s in user.get("skins", [])
+            color = (200,255,200) if owned else (120,120,120)
+            pygame.draw.rect(screen, color, option_rect, border_radius=12)
+            txt = font.render(s, True, (0,0,0) if owned else (80,80,80))
+            screen.blit(txt, (option_rect.x+10, option_rect.y+10))
+
+    # Perks dropdown
+    y += 80
+    txt = font.render("Perk:", True, (255,255,255))
+    screen.blit(txt, (100, y))
+    perk_rect = pygame.Rect(220, y, 200, 40)
+    pygame.draw.rect(screen, (255,220,180), perk_rect, border_radius=12)
+    txt = font.render(selected_perk, True, (0,0,0))
+    screen.blit(txt, (perk_rect.x+10, perk_rect.y+10))
+    if dropdown_open == "perk":
+        for i, p in enumerate(perk_names):
+            option_rect = pygame.Rect(220, y+40+i*40, 200, 40)
+            owned = p in user.get("perks", [])
+            color = (200,255,200) if owned else (120,120,120)
+            pygame.draw.rect(screen, color, option_rect, border_radius=12)
+            txt = font.render(p, True, (0,0,0) if owned else (80,80,80))
+            screen.blit(txt, (option_rect.x+10, option_rect.y+10))
+
+    # Back button
+    back_rect = pygame.Rect(WIDTH-160, HEIGHT-80, 120, 50)
+    pygame.draw.rect(screen, (220,180,255), back_rect, border_radius=16)
+    txt = font.render("Back", True, (0,0,0))
+    screen.blit(txt, (back_rect.x+30, back_rect.y+15))
+
+    return weapon_rect, skin_rect, perk_rect, back_rect
+
+def load_dungeons(path="data/dungeons.json"):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)["dungeons"]
+
+DUNGEONS = load_dungeons()
+
+def draw_dungeon_select_ui(screen, font, dungeons, player_level, selected_idx):
+    screen.fill(BG_COLOR)
+    txt = font.render(T("select_domain"), True, (255,255,255))
+    screen.blit(txt, (WIDTH//2-100, 40))
+    dungeon_rects = []
+    y = 120
+    for i, dungeon in enumerate(dungeons):
+        unlocked = player_level >= dungeon["level_req"]
+        color = (180,255,180) if unlocked else (120,120,120)
+        rect = pygame.Rect(WIDTH//2-180, y, 360, 60)
+        pygame.draw.rect(screen, color, rect, border_radius=18)
+        name = dungeon["name"]
+        txt = font.render(name, True, (0,0,0) if unlocked else (80,80,80))
+        screen.blit(txt, (rect.x+20, rect.y+15))
+        req_txt = font.render(f"{T('level_req')}: {dungeon['level_req']}", True, (80,80,80))
+        screen.blit(req_txt, (rect.right-120, rect.y+15))
+        if i == selected_idx:
+            pygame.draw.rect(screen, (255,220,100), rect, 4, border_radius=18)
+        dungeon_rects.append(rect)
+        y += 80
+    # Confirm button
+    confirm_rect = pygame.Rect(WIDTH//2-60, HEIGHT-100, 120, 50)
+    pygame.draw.rect(screen, (220,180,255), confirm_rect, border_radius=16)
+    txt = font.render(T("confirm"), True, (0,0,0))
+    screen.blit(txt, (confirm_rect.x+20, confirm_rect.y+15))
+    return dungeon_rects, confirm_rect
+
+def main():
+    # Prompt for username (or use a default for now)
+    username = input("Enter your username: ") if sys.stdin.isatty() else "testuser"
+    user = get_or_create_user(username)
+    print(f"Welcome, {username}! Primogems: {user.get('primogems', 0)}")
+
+    screen = pygame.display.set_mode((WIDTH, HEIGHT))
+    pygame.display.set_caption("Rogue-lite Fancy")
+
+    clock = pygame.time.Clock()
+    font = pygame.font.SysFont(None, 20)
+
+    images = get_images()
+    ui = UI(screen, font)
+
+    STATE_HOME = "home"
+    STATE_PLAY = "play"
+    STATE_SUMMARY = "summary"
+    STATE_CONFIRM_EXIT = "confirm_exit"
+    STATE_GACHA = "gacha"
+    STATE_CHARACTER_UI = "character_ui"
+    STATE_DUNGEON_SELECT = "dungeon_select"
+    state = STATE_HOME
+
+    # Home selections
+    weapon_names = ["sword", "claymore", "polearm", "bow", "catalyst"]
+    selected_weapon = weapon_names[0]
+    skin_names = list(STARTING_SKINS.keys())
+    skin_index = 0
+    selected_skin = skin_names[skin_index]
+    perk_index = 0
+
+    # Character customization (new)
+    char_dropdown_open = None
+    char_selected_weapon = "sword"
+    char_selected_skin = "default"
+    char_selected_perk = "none"
+
+    # Entity groups
+    enemies = pygame.sprite.Group()
+    bosses = pygame.sprite.Group()
+    projectiles = pygame.sprite.Group()
+    effects = pygame.sprite.Group()
+    fx_group = pygame.sprite.Group()  # floating damage texts
+    exp_group = pygame.sprite.Group()  # experience orbs
+
+    player = None
+    spawner = None
+    paused_for_level = False
+    level_choices = []
+    score = 0
+
+    shake = CameraShake()
+
+    summary_data = {"score": 0, "time": 0, "wave": 0, "enemies": 0, "elites": 0, "bosses": 0}
+
+    banner_selected = 0
+    gacha_result = None
+    gacha_history = []
+
+    dungeon_selected = 0
+    selected_dungeon = DUNGEONS[0]
+
+    running = True
+    while running:
+        dt = clock.tick(FPS) / 1000.0
+
+        # Define UI rects for this frame
+        gacha_button_rect = pygame.Rect(WIDTH//2-60, HEIGHT-100, 120, 60)
+        char_ui_rect = pygame.Rect(WIDTH-160, 20, 120, 50)
+        dungeon_ui_rect = pygame.Rect(WIDTH-160, 80, 120, 50)
+
+        # Draw current state
+        if state == STATE_HOME:
+            draw_home_ui(screen, font, weapon_names, selected_weapon, skin_names, selected_skin, [p["name"] for p in STARTING_PERKS], perk_index)
+            pygame.draw.ellipse(screen, (255,200,100), gacha_button_rect)
+            txt = font.render(T("gacha"), True, (0,0,0))
+            screen.blit(txt, (gacha_button_rect.x+20, gacha_button_rect.y+20))
+            pygame.draw.rect(screen, (180,255,180), char_ui_rect, border_radius=20)
+            txt = font.render(T("character"), True, (0,0,0))
+            screen.blit(txt, (char_ui_rect.x+10, char_ui_rect.y+15))
+            pygame.draw.rect(screen, (180,220,255), dungeon_ui_rect, border_radius=20)
+            txt = font.render(T("domain"), True, (0,0,0))
+            screen.blit(txt, (dungeon_ui_rect.x+10, dungeon_ui_rect.y+15))
+            pygame.display.flip()
+
+        elif state == STATE_PLAY:
+            # ...existing PLAY state drawing and logic...
+            pass
+
+        elif state == STATE_SUMMARY:
+            screen.fill(BG_COLOR)
+            draw_parallax_bg(screen, images, (0, 0))
+            ui.draw_summary(summary_data)
+            pygame.display.flip()
+
+        elif state == STATE_CONFIRM_EXIT:
+            screen.fill((30, 30, 30))
+            txt = font.render(T("exit_and_receive_prize"), True, (255,255,255))
+            screen.blit(txt, (WIDTH//2-100, HEIGHT//2-20))
+            pygame.display.flip()
+
+        elif state == STATE_GACHA:
+            banners = ["skin", "weapon", "perk"]
+            primogems = get_user(username).get("primogems", 0)
+            banner_rects, single_rect, ten_rect, history_rect = draw_gacha_ui(
+                screen, font, user, banner_selected, banners, primogems, gacha_result
+            )
+            pygame.display.flip()
+
+        elif state == "gacha_history":
+            screen.fill(BG_COLOR)
+            txt = font.render(T("gacha_history"), True, (255,255,255))
+            screen.blit(txt, (WIDTH//2-80, 40))
+            for i, item in enumerate(gacha_history[-20:][::-1]):
+                txt = font.render(T(item), True, (255,255,180))
+                screen.blit(txt, (WIDTH//2-60, 80+i*25))
+            txt = font.render(T("press_esc_return"), True, (180,180,180))
+            screen.blit(txt, (WIDTH//2-80, HEIGHT-60))
+            pygame.display.flip()
+
+        elif state == "gacha_animation":
+            gacha_animation_time += dt
+            fade = min(1.0, gacha_animation_time / 1.0)
+            screen.fill(BG_COLOR)
+            if gacha_animation_items:
+                item = gacha_animation_items[0]
+                img_path = os.path.join("data", "images", f"{item}.png")
+                if os.path.exists(img_path):
+                    img = pygame.image.load(img_path).convert_alpha()
+                    img = pygame.transform.smoothscale(img, (200, 200))
+                    img.set_alpha(int(255 * fade))
+                    screen.blit(img, (WIDTH//2-100, HEIGHT//2-100))
+                txt = font.render(T(item), True, (255,255,255))
+                txt.set_alpha(int(255 * fade))
+                screen.blit(txt, (WIDTH//2-60, HEIGHT//2+120))
+            pygame.display.flip()
+
+        elif state == STATE_CHARACTER_UI:
+            weapon_names = ["sword", "claymore", "polearm", "bow", "catalyst"]
+            skin_names = list(STARTING_SKINS.keys())
+            perk_names = [p["name"] for p in STARTING_PERKS]
+            user = get_user(username)
+            weapon_rect, skin_rect, perk_rect, back_rect = draw_character_ui(
+                screen, font, user,
+                char_selected_weapon, char_selected_skin, char_selected_perk,
+                weapon_names, skin_names, perk_names, char_dropdown_open
+            )
+            pygame.display.flip()
+
+        elif state == STATE_DUNGEON_SELECT:
+            player_level = get_user(username).get("level", 1)
+            dungeon_rects, confirm_rect = draw_dungeon_select_ui(screen, font, DUNGEONS, player_level, dungeon_selected)
+            pygame.display.flip()
+
+        # --- Unified event loop for all states ---
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+
+            # HOME STATE events
+            if state == STATE_HOME:
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    mx, my = event.pos
+                    for i, rect in enumerate(weapon_rects):
+                        if rect.collidepoint(mx, my):
+                            selected_weapon = weapon_names[i]
+                    for i, rect in enumerate(skin_rects):
+                        if rect.collidepoint(mx, my):
+                            selected_skin = skin_names[i]
+                    for i, rect in enumerate(perk_rects):
+                        if rect.collidepoint(mx, my):
+                            perk_index = i
+                    if gacha_button_rect.collidepoint(mx, my):
+                        state = STATE_GACHA
+                        banner_selected = 0
+                        gacha_result = None
+                    if char_ui_rect.collidepoint(mx, my):
+                        state = STATE_CHARACTER_UI
+                    if dungeon_ui_rect.collidepoint(mx, my):
+                        state = STATE_DUNGEON_SELECT
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_RETURN:
+                    # Start a new run
+                    enemies.empty(); bosses.empty(); projectiles.empty(); effects.empty(); fx_group.empty()
+                    score = 0
+                    weapon = Weapon(selected_weapon)
+                    player = Player((WIDTH // 2, HEIGHT // 2), weapon, skin=selected_skin)
+                    perk = STARTING_PERKS[perk_index]
+                    if isinstance(perk["apply"], list):
+                        for b in perk["apply"]:
+                            player.apply_buff(b)
+                    else:
+                        player.apply_buff(perk["apply"])
+                    spawner = Spawner(pygame.Rect(0, 0, WIDTH, HEIGHT))
+                    paused_for_level = False
+                    level_choices = []
+                    summary_data = {"score": 0, "time": 0, "wave": 0, "enemies": 0, "elites": 0, "bosses": 0}
+                    state = STATE_PLAY
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    running = False
+
+            # GACHA STATE events
+            if state == STATE_GACHA:
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    mx, my = event.pos
+                    for i, rect in enumerate(banner_rects):
+                        if rect.collidepoint(mx, my):
+                            banner_selected = i
+                            gacha_result = None
+                    if single_rect.collidepoint(mx, my) and primogems >= 160:
+                        result = gacha_pull(banners[banner_selected], "standard", 1, username)
+                        update_user_primogems(username, -160)
+                        for item in result:
+                            save_user_unlock(username, banners[banner_selected]+"s", item)
+                        gacha_result = result
+                        gacha_history.extend(result)
+                        state = "gacha_animation"
+                        gacha_animation_time = 0
+                        gacha_animation_items = result
+                    if ten_rect.collidepoint(mx, my) and primogems >= 1600:
+                        result = gacha_pull(banners[banner_selected], "standard", 10, username)
+                        update_user_primogems(username, -1600)
+                        for item in result:
+                            save_user_unlock(username, banners[banner_selected]+"s", item)
+                        gacha_result = result
+                        gacha_history.extend(result)
+                        state = "gacha_animation"
+                        gacha_animation_time = 0
+                        gacha_animation_items = result
+                    if history_rect.collidepoint(mx, my):
+                        state = "gacha_history"
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    state = STATE_HOME
+
+            # GACHA HISTORY STATE
+            if state == "gacha_history":
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    state = STATE_GACHA
+
+            # GACHA ANIMATION STATE
+            if state == "gacha_animation":
+                if gacha_animation_time > 1.0:
+                    if len(gacha_animation_items) > 1:
+                        gacha_animation_items = gacha_animation_items[1:]
+                        gacha_animation_time = 0
+                    else:
+                        state = STATE_GACHA
+
+            # CHARACTER UI STATE
+            if state == STATE_CHARACTER_UI:
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    mx, my = event.pos
+                    if weapon_rect.collidepoint(mx, my):
+                        char_dropdown_open = "weapon" if char_dropdown_open != "weapon" else None
+                    elif skin_rect.collidepoint(mx, my):
+                        char_dropdown_open = "skin" if char_dropdown_open != "skin" else None
+                txt = font.render(T("skip"), True, (0,0,0))
+                screen.blit(txt, (skip_rect.x+30, skip_rect.y+15))
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    mx, my = event.pos
+                    if skip_rect.collidepoint(mx, my):
+                        spawner.skip_wave_wait()
+
+            pygame.display.flip()
+            continue
+
+        # SUMMARY STATE
+        if state == STATE_SUMMARY:
+            screen.fill(BG_COLOR)
+            draw_parallax_bg(screen, images, (0, 0))
+            ui.draw_summary(summary_data)
+            if keys[pygame.K_r]:
+                state = STATE_HOME
+            pygame.display.flip()
+            continue
+
+        # CONFIRM EXIT STATE
+        if state == STATE_CONFIRM_EXIT:
+            # Draw confirmation dialog
+            screen.fill((30, 30, 30))
+            txt = font.render("Exit and receive prize? (Y/N)", True, (255,255,255))
+            screen.blit(txt, (WIDTH//2-100, HEIGHT//2-20))
+            pygame.display.flip()
+            for event in pygame.event.get():
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_y:
+                        # End run and go to summary
+                        summary_data = {
+                            "score": score,
+                            "time": spawner.time_alive,
+                            "wave": spawner.wave,
+                            "enemies": spawner.enemies_defeated,
+                            "elites": spawner.elites_defeated,
+                            "bosses": spawner.bosses_defeated
+                        }
+                        state = STATE_SUMMARY
+                    elif event.key == pygame.K_n:
+                        state = STATE_PLAY
+            continue
+
+        # GACHA STATE (NEW)
+        if state == STATE_GACHA:
+            banners = ["skin", "weapon", "perk"]
+            primogems = get_user(username).get("primogems", 0)
+            banner_rects, single_rect, ten_rect, history_rect = draw_gacha_ui(
+                screen, font, user, banner_selected, banners, primogems, gacha_result
+            )
+            pygame.display.flip()
+            continue
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            # ... other states ...
+            if state == STATE_GACHA:
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    mx, my = event.pos
+                    for i, rect in enumerate(banner_rects):
+                        if rect.collidepoint(mx, my):
+                            banner_selected = i
+                            gacha_result = None
+                    if single_rect.collidepoint(mx, my) and primogems >= 160:
+                        result = gacha_pull(banners[banner_selected], "standard", 1, username)
+                        update_user_primogems(username, -160)
+                        for item in result:
+                            save_user_unlock(username, banners[banner_selected]+"s", item)
+                        gacha_result = result
+                        gacha_history.extend(result)
+                        state = "gacha_animation"
+                        gacha_animation_time = 0
+                        gacha_animation_items = result
+                    if ten_rect.collidepoint(mx, my) and primogems >= 1600:
+                        result = gacha_pull(banners[banner_selected], "standard", 10, username)
+                        update_user_primogems(username, -1600)
+                        for item in result:
+                            save_user_unlock(username, banners[banner_selected]+"s", item)
+                        gacha_result = result
+                        gacha_history.extend(result)
+                        state = "gacha_animation"
+                        gacha_animation_time = 0
+                        gacha_animation_items = result
+                    if history_rect.collidepoint(mx, my):
+                        # Show gacha history (new state or overlay)
+                        state = "gacha_history"
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    state = STATE_HOME
+
+        if state == "gacha_history":
+            screen.fill(BG_COLOR)
+            txt = font.render("Gacha History", True, (255,255,255))
+            screen.blit(txt, (WIDTH//2-80, 40))
+            for i, item in enumerate(gacha_history[-20:][::-1]):
+                txt = font.render(T(item), True, (255,255,180))
+                screen.blit(txt, (WIDTH//2-60, 80+i*25))
+            txt = font.render("Press ESC to return", True, (180,180,180))
+            screen.blit(txt, (WIDTH//2-80, HEIGHT-60))
+            pygame.display.flip()
+            for event in pygame.event.get():
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    state = STATE_GACHA
+            continue
+
+        # GACHA ANIMATION STATE (NEW)
+        if state == "gacha_animation":
+            gacha_animation_time += dt
+            fade = min(1.0, gacha_animation_time / 1.0)
+            screen.fill(BG_COLOR)
+            if gacha_animation_items:
+                item = gacha_animation_items[0]
+                # Show item image (if exists)
+                img_path = os.path.join("data", "images", f"{item}.png")
+                if os.path.exists(img_path):
+                    img = pygame.image.load(img_path).convert_alpha()
+                    img = pygame.transform.smoothscale(img, (200, 200))
+                    img.set_alpha(int(255 * fade))
+                    screen.blit(img, (WIDTH//2-100, HEIGHT//2-100))
+                txt = font.render(T(item), True, (255,255,255))
+                txt.set_alpha(int(255 * fade))
+                screen.blit(txt, (WIDTH//2-60, HEIGHT//2+120))
+            if gacha_animation_time > 1.0:
+                if len(gacha_animation_items) > 1:
+                    gacha_animation_items = gacha_animation_items[1:]
+                    gacha_animation_time = 0
+                else:
+                    state = STATE_GACHA
+            pygame.display.flip()
+            continue
+
+        # CHARACTER UI STATE (NEW)
+        if state == "character_ui":
+            # Prepare lists
+            weapon_names = ["sword", "claymore", "polearm", "bow", "catalyst"]
+            skin_names = list(STARTING_SKINS.keys())
+            perk_names = [p["name"] for p in STARTING_PERKS]
+            user = get_user(username)
+            # Show UI
+            weapon_rect, skin_rect, perk_rect, back_rect = draw_character_ui(
+                screen, font, user,
+                char_selected_weapon, char_selected_skin, char_selected_perk,
+                weapon_names, skin_names, perk_names, char_dropdown_open
+            )
+            pygame.display.flip()
+            for event in pygame.event.get():
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    mx, my = event.pos
+                    # Dropdown toggles
+                    if weapon_rect.collidepoint(mx, my):
+                        char_dropdown_open = "weapon" if char_dropdown_open != "weapon" else None
+                    elif skin_rect.collidepoint(mx, my):
+                        char_dropdown_open = "skin" if char_dropdown_open != "skin" else None
+                    elif perk_rect.collidepoint(mx, my):
+                        char_dropdown_open = "perk" if char_dropdown_open != "perk" else None
+                    elif back_rect.collidepoint(mx, my):
+                        state = STATE_HOME
+                        char_dropdown_open = None
+                    # Dropdown selections
+                    if char_dropdown_open == "weapon":
+                        for i, w in enumerate(weapon_names):
+                            option_rect = pygame.Rect(220, 160+40*i, 200, 40)
+                            if option_rect.collidepoint(mx, my) and w in user.get("weapons", []):
+                                char_selected_weapon = w
+                                char_dropdown_open = None
+                    if char_dropdown_open == "skin":
+                        for i, s in enumerate(skin_names):
+                            option_rect = pygame.Rect(220, 240+40*i, 200, 40)
+                            if option_rect.collidepoint(mx, my) and s in user.get("skins", []):
+                                char_selected_skin = s
+                                char_dropdown_open = None
+                    if char_dropdown_open == "perk":
+                        for i, p in enumerate(perk_names):
+                            option_rect = pygame.Rect(220, 320+40*i, 200, 40)
+                            if option_rect.collidepoint(mx, my) and p in user.get("perks", []):
+                                char_selected_perk = p
+                                char_dropdown_open = None
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    state = STATE_HOME
+                    char_dropdown_open = None
+            continue
+
+        # DUNGEON SELECT STATE (NEW)
+        if state == STATE_DUNGEON_SELECT:
+            player_level = get_user(username).get("level", 1)
+            unlocked_dungeons = [d for d in DUNGEONS if player_level >= d["level_req"]]
+            dungeon_rects, confirm_rect = draw_dungeon_select_ui(screen, font, DUNGEONS, player_level, dungeon_selected)
+            pygame.display.flip()
+            for event in pygame.event.get():
+                if event.type == pygame.MOUSEBUTTONDOWN:
+                    mx, my = event.pos
+                    for i, rect in enumerate(dungeon_rects):
+                        if rect.collidepoint(mx, my) and player_level >= DUNGEONS[i]["level_req"]:
+                            dungeon_selected = i
+                    if confirm_rect.collidepoint(mx, my):
+                        if player_level >= DUNGEONS[dungeon_selected]["level_req"]:
+                            selected_dungeon = DUNGEONS[dungeon_selected]
+                            state = STATE_HOME  # or STATE_PLAY if you want to start immediately
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    state = STATE_HOME
+            continue
+
+    pygame.quit()
+
+if __name__ == "__main__":
+    main()
+# Ensure the script is run from the correct directory
+
+###########
+####EoF####
+###########
